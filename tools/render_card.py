@@ -10,10 +10,10 @@ Usage:
     python3 render_card.py --text "一行目\n二行目" --out card.png
     python3 render_card.py --text "Hello" --width 720 --height 1280 --out card.png
 
-Requires: Pillow. Font: DotGothic16 (OFL) if found, else the Pillow default.
+Requires: Pillow. Uses the bundled DotGothic16 (SIL OFL 1.1) by default.
 """
 import argparse
-import os
+from pathlib import Path
 import sys
 
 from PIL import Image, ImageDraw, ImageFont
@@ -58,16 +58,25 @@ MOTIFS = {
 }
 
 
-def find_font():
-    candidates = [
-        os.path.expanduser("~/.local/share/fonts/rounded/DotGothic16-Regular.ttf"),
-        "/usr/share/fonts/truetype/dotgothic/DotGothic16-Regular.ttf",
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-    return None
+BUNDLED_FONT = Path(__file__).resolve().parent.parent / "assets" / "fonts" / "DotGothic16-Regular.ttf"
 
+
+def find_font():
+    """Return the bundled font, independently of the working directory."""
+    if not BUNDLED_FONT.is_file():
+        raise FileNotFoundError(
+            f"Bundled DotGothic16 font is missing: {BUNDLED_FONT}. "
+            "Restore assets/fonts/DotGothic16-Regular.ttf from the repository."
+        )
+    return str(BUNDLED_FONT)
+
+
+def resolve_font(font_path=None):
+    """Use an explicit override only when requested; never silently substitute."""
+    path = Path(font_path).expanduser() if font_path is not None else Path(find_font())
+    if not path.is_file():
+        raise FileNotFoundError(f"Font file not found: {path}")
+    return str(path)
 
 def draw_motif(draw, name, x, y, px, color=INK):
     for row_i, row in enumerate(MOTIFS[name]):
@@ -124,10 +133,10 @@ def draw_tail(draw, cx, top_y, w=64, h=46, bands=4):
 
 
 def fit_font(draw, lines, font_path, max_w, max_h, start=64, minimum=20):
+    font_path = resolve_font(font_path)
     size = start
     while size >= minimum:
-        font = (ImageFont.truetype(font_path, size) if font_path
-                else ImageFont.load_default(size))
+        font = ImageFont.truetype(font_path, size)
         widths = []
         for line in lines:
             bbox = draw.textbbox((0, 0), line, font=font)
@@ -136,12 +145,11 @@ def fit_font(draw, lines, font_path, max_w, max_h, start=64, minimum=20):
         if max(widths) <= max_w and line_h * len(lines) <= max_h:
             return font, line_h
         size -= 2
-    font = (ImageFont.truetype(font_path, minimum) if font_path
-            else ImageFont.load_default(minimum))
-    return font, int(minimum * 1.45)
+    raise ValueError("Text does not fit at the minimum font size. Shorten it or add line breaks.")
 
 
 def render(text, out_path, width=720, height=1280, font_path=None):
+    font_path = resolve_font(font_path)
     img = Image.new("RGB", (width, height), CREAM)
     draw = ImageDraw.Draw(img)
 
@@ -162,14 +170,17 @@ def render(text, out_path, width=720, height=1280, font_path=None):
 
     lines = text.split("\n")
     pad = width // 16
+    pad_y = min(pad, (by1 - by0) // 6)
     font, line_h = fit_font(draw, lines, font_path,
-                            (bx1 - bx0) - pad * 2, (by1 - by0) - pad * 2)
+                            (bx1 - bx0) - pad * 2, (by1 - by0) - pad_y * 2)
     total_h = line_h * len(lines)
     y = by0 + ((by1 - by0) - total_h) // 2
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=font)
         tw = bbox[2] - bbox[0]
-        draw.text(((width - tw) // 2 - bbox[0], y), line, font=font, fill=INK)
+        th = bbox[3] - bbox[1]
+        draw.text(((width - tw) // 2 - bbox[0], y + (line_h - th) // 2 - bbox[1]),
+                  line, font=font, fill=INK)
         y += line_h
 
     img.save(out_path)
@@ -184,11 +195,13 @@ def main():
     ap.add_argument("--width", type=int, default=720)
     ap.add_argument("--height", type=int, default=1280)
     ap.add_argument("--font", default=None,
-                    help="TTF path (default: DotGothic16 if installed)")
+                    help="Optional custom font path (default: bundled DotGothic16)")
     args = ap.parse_args()
-    font_path = args.font or find_font()
-    render(args.text.replace("\\n", "\n"), args.out,
-           args.width, args.height, font_path)
+    try:
+        render(args.text.replace("\\n", "\n"), args.out,
+               args.width, args.height, args.font)
+    except (OSError, ValueError) as exc:
+        ap.error(str(exc))
     print(args.out)
 
 
